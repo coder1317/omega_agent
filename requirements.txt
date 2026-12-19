@@ -1,0 +1,13 @@
+# Core (v1)
+requests>=2.31
+rich>=13.0
+python-dotenv>=1.0
+
+# Power features (v2)
+ddgs>=8.0
+trafilatura>=1.8
+chromadb>=0.5
+pyjokes>=0.6
+
+# Testing
+pytest>=8.0
