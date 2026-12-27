@@ -6,6 +6,7 @@ and grounding utilities for search/RAG injection.
 from collections.abc import Callable
 
 from capabilities.base import BaseCapability, ProgressFn
+from config import Config
 
 
 class StreamCapability(BaseCapability):
@@ -37,7 +38,15 @@ class StreamCapability(BaseCapability):
                 system, message, history=history, temperature=temperature, max_tokens=limit, model=model
             )
         if getattr(self.engine, "_last_done", "") == "length":
-            text += "\n\n*[Response truncated by the token limit — the answer may be incomplete. Try a more specific or smaller request.]*"
+            detail = f"Generation reached the token limit ({limit or Config.MAX_TOKENS})."
+            if getattr(self.engine, "last_stats", {}).get("think"):
+                detail += " Thinking shares this budget. Try /think off."
+            if not text.strip():
+                raise ValueError(detail + " No final answer was returned.")
+            notice = f"\n\n{detail} The answer may be incomplete."
+            if stream and on_chunk:
+                on_chunk(notice)
+            text += notice
         return text
 
     def _search_note(self) -> str:

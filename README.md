@@ -1,88 +1,79 @@
-# OMEGA AGENT
+# OMEGA v0.3.0 — Local-First Assistant Foundation
+
+OMEGA aims to be a personal assistant that runs on a modest laptop, keeps its data under user control and can switch between models. This release provides a terminal interface. Voice, vision, proactive assistance and an external coding agent remain future work.
+
+## Architecture and capabilities
+
+See the [current audit](OMEGA_CODEBASE_AUDIT.md) before enabling tool execution or editing files.
 
 OMEGA is a single-agent, multi-capability AI assistant for your machine. One
 agent owns the engine, shared memory, and every skill — no multi-agent
-orchestration. It runs on a pluggable model provider — local **Ollama** or any
-**OpenAI-compatible API** (vLLM, llama.cpp server, OpenAI, Groq, ...) — with
-hybrid per-capability model routing and automatic fallback when a model is
-unavailable.
+orchestration. It includes Ollama and OpenAI-compatible request paths with capability routing. The default is local Ollama with hermes3:3b. Use /model lfm3:1.7b or /model nemotron-3-nano:4b for a session. OpenAI-compatible requests require explicit provider selection.
 
 **Capabilities:** Research · Deep Research · Market Analysis · Code Writing ·
-Code Debugging, plus web-grounded chat, a tool-calling loop, sandboxed code
-execution, safe file I/O, and a local RAG knowledge base (ChromaDB).
+Code Debugging, plus chat, a tool-calling loop, Python subprocess
+execution, file I/O, and a local RAG knowledge base (ChromaDB).
 
 **JARVIS** drives real tools on your machine (open sites, find files,
-allowlisted commands, sandboxed Python, launch apps) behind a tiered permission
-model with an append-only audit log, and bridges to external MCP servers
+allowlisted commands, Python subprocesses, launch apps) behind a tiered permission
+model with a decision log, and bridges to external MCP servers
 (Serena, Playwright, ...). OMEGA also answers questions from your Obsidian
 vault (`/vault`), runs a controlled `/dev` engineering loop (plan → approve →
 implement → test → verify), and builds persistent per-project intelligence
 with `/project`.
 
-## Requirements
+## Start on a low-memory laptop
 
-- Python 3.10+ and **one model provider**:
-  - local Ollama: `ollama serve && ollama pull qwen3.5:4b`, or
-  - any OpenAI-compatible endpoint (set `OMEGA_PROVIDER=openai` + `OMEGA_OPENAI_BASE_URL`).
+Start with Linux, Python 3 and a local Ollama installation. Start the Ollama service or run `ollama serve` in a separate terminal if the server is offline. Check `ollama list` and run `ollama pull hermes3:3b` only if you want to download the default model. Another installed local chat model can be selected at startup.
 
-## Model providers
-
-```bash
-# Local (default)
-OMEGA_PROVIDER=ollama
-OMEGA_OLLAMA_URL=http://localhost:11434
-
-# OpenAI-compatible (vLLM / llama.cpp server / OpenAI / Groq / ...)
-OMEGA_PROVIDER=openai
-OMEGA_OPENAI_BASE_URL=http://localhost:8080/v1
-OMEGA_OPENAI_API_KEY=sk-...        # optional for local servers
-```
-
-The tool-calling loop, streaming, RAG embeddings, and the model selector work
-with both providers. Add `OMEGA_FALLBACK_MODELS=a,b` to try other models in
-order when the primary one is unavailable (not pulled, server overloaded, or
-unreachable) — verified live: primary failure logs a warning and the answer
-still arrives from the fallback.
-
-## Setup
+For a minimal chat installation, run the following from the repository root. The [installation guide](INSTALLATION.md) covers additional features and test dependencies.
 
 ```bash
 python3 -m venv .venv
-.venv/bin/pip install -r requirements.txt
-cp .env.example .env            # optional; defaults are fine
+.venv/bin/python -m pip install 'requests>=2.31' 'rich>=13' 'python-dotenv>=1'
+cp -n .env.example .env
+.venv/bin/python -B main.py --doctor
+OMEGA_MODE=normal OMEGA_SEARCH_BACKEND=none OMEGA_AUTO_EXECUTE=0 OMEGA_MODEL_ROUTING='{}' .venv/bin/python -B main.py
 ```
 
-## Usage
+Defaults request 4096 context tokens, four CPU threads, one inference at a time, 512 ordinary chat tokens and five minutes of model residency. Use OMEGA_NUM_CTX=2048 for a smaller window. Cloud-tagged Ollama routes and remote model entries are excluded. The example defaults to normal mode with web search available. The launch command above disables search and automatic tool calls for that process. Review [configuration](CONFIGURATION.md) before using private content.
 
-```bash
-.venv/bin/python main.py
-```
+The optional [benchmark](TESTING.md) uses synthetic prompts and mocks desktop actions.
 
-On startup you pick a model from the numbered list (your choice is saved to
-`.env`). Commands:
+## CLI commands
+
+Press Enter to accept the configured model or select another installed model for this session.
 
 | Command | Action |
 |---|---|
 | `/research <q>` | quick research (web-grounded when possible) |
 | `/deep <q>` | deep research: sub-questions → passes → synthesized report |
 | `/market <q>` | market/competitor/SWOT analysis |
-| `/code <desc>` | write production code |
+| `/code <desc>` | draft code for review |
 | `/debug <code>` | debug code (`/debug @file.py` reads a file) |
 | `/jarvis` | switch to **jarvis mode**: laptop and build requests (persisted) |
 | `/normal` | switch back to **normal mode** (default; plain text = chat) |
 | `/jarvis <task>` | one-shot laptop task without switching modes |
-| `/dev <task>` | engineering loop: plan → approve → implement → test → verify (evidence required) |
-| `/project scan [path]` | profile a codebase (persisted under `~/.omega/projects/`, indexed into RAG) |
-| `/vault ask <q>` | answer from the configured Obsidian notes folder using local LFM3 |
-| `/project ask <q>` | ask about the current project's profile |
-| `/audit [n]` | show the last n audit-log entries (tool, args, decision) |
+| `/dev <task>` | approve a plan, generate files and run a check. Only [scoped pytest evidence](DEVELOPMENT.md) can verify changes |
+| `/dev --new <task>` | Use a fresh project below the private generated directory |
+| `/dev --here <task>` | Target the current project explicitly |
+| `/dev --source-only <task>` | Request a fresh unverified draft with no test execution |
+| `/recover [id]` | List recent recovery IDs or review restoration of changed files |
+| `/vault status` | Show selection, availability, initialization, note count and access mode |
+| `/vault init` | Add missing folders and starter notes under OMEGA Memory |
+| `/project scan [path]` | profile a codebase (persisted under `~/.omega/projects/`, indexing attempted) |
+| `/vault ask <q>` | answer from the configured Obsidian notes folder using the selected local model |
+| `/project ask <q>` | ask about the current project profile (may send profile to web search) |
+| `/audit [n]` | show the last n audit-log entries (tool, redacted arguments, decision) |
 | `/mcp` | connect configured MCP servers and list their tools |
 | `/mcp <task>` | run a JARVIS task with MCP tools |
 | `/help` | show OMEGA commands |
-| `/status` | health, active model, tools, MCP, memory, RAG state |
+| `/doctor` | system resources, model availability, tools and warnings. Use `main.py --doctor` offline |
+| `/status` | health, active model, thinking preference, tools, MCP, memory, RAG state |
+| `/think on`, `/think off`, `/think status` | Change thinking for this session or inspect the preference and last generation counts |
 | `/model <name>` | switch model at runtime |
-| `/rag ingest <path>` | index docs (`.md`/`.txt`) into the knowledge base |
-| `/rag query <q>` | ask the knowledge base |
+| `/rag ingest <path>` | intended document indexing, currently misrouted |
+| `/rag query <q>` | intended knowledge query, currently misrouted |
 | `/save [name]` | save the last report to `~/.omega/reports/` |
 | `/clear` | clear conversation memory |
 | `/exit` | quit |
@@ -91,47 +82,69 @@ Plain text goes to chat in normal mode. In JARVIS mode, greetings get a
 quick reply, explicit app and code build requests enter the development loop,
 and other tasks use the built-in laptop tools. Use `/mcp <task>` when the task
 needs an external tool. The mode persists across
-restarts via `OMEGA_MODE` in `.env`; slash commands work the same in both.
+restarts via `OMEGA_MODE`. Slash commands work the same in both.
+
+## Development workspaces
+
+When launched from the OMEGA repository, development requests default to new directories under `~/.omega/generated/<id>`. The plan shows the working directory and verification scope. Outside OMEGA, use `--here` for an existing project and `--new` to force isolation. Use `--source-only` for an explicitly unverified draft when no test project exists.
+
+Review each diff and the exact check. A missing approved pytest target stops the request before source writes. No test is invented or substituted. File generation, static observations and approved test results are reported separately. Application interaction still requires independent verification. See [editing and recovery](DEVELOPMENT.md).
+
+## Optional thinking
+
+Thinking defaults to off. Use `/think on` for a harder question and `/think off` to restore the default. The commands leave your configuration and the 4096-token context unchanged. Hermes 3 omits the thinking parameter. Select `/model lfm3:1.7b` before using the Boolean toggle. Direct JARVIS commands still bypass inference.
+
+Thinking consumes part of the generation budget. If planning reaches the 800-token limit, try `/think off` before requesting another plan. An accepted plan still needs review. See [configuration](CONFIGURATION.md) and [local benchmarks](TESTING.md).
 
 ## Obsidian memory
 
-Set `OMEGA_PROVIDER=ollama` and `OMEGA_VAULT_DIR` to the folder of Markdown
-notes you want OMEGA to read. For example:
+Run `.venv/bin/python -B main.py /vault status` offline to see the selected workspace or candidate paths. OMEGA checks Obsidian registrations and looks for vault markers under Documents and Obsidian in your home directory. With multiple candidates, select one in `.env.local`. With no candidates, supply the path of an existing vault with a real `.obsidian` directory.
 
 ```dotenv
-OMEGA_PROVIDER=ollama
-OMEGA_VAULT_DIR="/home/you/Documents/My Vault/OMEGA"
+OMEGA_MEMORY_ROOT="~/Documents/My Vault/OMEGA Memory"
 ```
 
-Pull the model with `ollama pull lfm3:1.7b`, launch OMEGA, and try
-`/vault ask Why did we prioritize onboarding?`. This command uses LFM3
-through a loopback Ollama endpoint and displays numbered note references.
-Search matches keywords in current Markdown files, including note titles.
-Edits are visible on the next question. Hidden notes and symlinks are skipped.
-Use `/jarvis <task>` for machine actions.
+Check the path before running `.venv/bin/python -B main.py /vault init`. Initialization adds missing folders, a dashboard, three personal notes, two project notes and eight templates. Set `OMEGA_USER_NAME` before initialization to seed the preferred name. Existing notes, Obsidian settings and the old standalone folder are left alone. Repeating initialization restores missing starter files.
+
+In the interactive CLI, try `/vault ask What is ARIA?`. The local Ollama model receives matching Markdown excerpts as reference material and displays numbered sources. Each question searches the current workspace on demand. No automatic writes, shared conversation history, web search, tools or vector index participate in this command. See CONFIGURATION.md for optional personal access.
 
 ## JARVIS: tools, permissions, audit
 
-The `jarvis` capability runs a real tool loop against your machine:
+In JARVIS mode or after `/jarvis`, these commands use the registry directly without model calls.
+
+- Open YouTube, Brave Search, Google, GitHub, ChatGPT, WhatsApp Web or Wikipedia.
+- Open Calculator or File Manager. The normal launch permission prompt applies.
+- Tell me a joke.
+- Search YouTube or Brave. Try `hey omega open youtube and search for CodeWithHarry`, `search Brave for C++` or `search for Python tutorials on YouTube`.
+
+Only the supplied search terms are encoded in the direct search URL. Empty site opens go to the homepage. Ambiguous site requests ask for clarification. Quoted commands and common explanations use conversation without tools. Other tasks can still enter the model loop. Normal mode keeps plain text conversational.
+
+Ask `Who are you?` or `What model are you using?` in either mode. To set a preferred name for this session run `OMEGA_USER_NAME=Alex .venv/bin/python -B main.py`. See [configuration](CONFIGURATION.md) for verbosity and identity settings.
+
+Browser confirmations mean the local handler accepted a request. Application confirmations indicate a launch request. Neither establishes that a page loaded or an application works.
+
+JARVIS reports actual tool outcomes. A denial blocks the same action for that task. Later alternatives have their own status. A successful tool call alone leaves the overall task unverified.
+
+Default tool permissions follow.
 
 | Tool | Tier | What it does |
 |---|---|---|
-| `open_url` | auto | open brave/youtube/gpt/whatsapp/github or any URL (with query) |
-| `find_file` | auto | glob search scoped to project + `~/.omega` |
+| `open_url` | auto | open brave/youtube/gpt/whatsapp/github or an HTTP(S) URL |
+| `find_file` | auto | glob search with a checked starting directory |
 | `tell_joke` | auto | pyjokes (deterministic fallback if missing) |
-| `web_search` | auto | DuckDuckGo + page extraction |
-| `read_file` / `run_python` | auto | allowlisted read / sandboxed execution |
-| `run_command` | confirm | single allowlisted command, no shell metacharacters |
+| `web_search` | auto | configured search backend, titles and snippets |
+| `read_file` | auto | scoped read |
+| `run_python` | confirm | Python with user privileges |
+| `run_command` | confirm | single allowlisted command, selected metacharacters blocked |
 | `launch_app` | confirm | terminal/browser/files/editor/calculator |
 | `save_text` / `delete_file` | confirm | write / delete inside the allowlist |
 
-- **Tier rules:** only `OMEGA_AUTO_TOOLS` run silently; everything else asks
+- **Tier rules:** only `OMEGA_AUTO_TOOLS` run silently. Everything else asks
   `Allow? [y/N]`. An unclassified tool always asks — never silent.
-- **Dangerous commands are refused before the gate:** `sudo`, `rm -rf`,
-  `mkfs`, `dd if=`, `shutdown`, `curl | sh`, ... (see `tools/permissions.py`).
-- **Audit log:** every decision appends to `~/.omega/audit.jsonl`
-  (timestamp, tool, redacted args, decision). Review with `/audit 20`.
-- **Lock it down:** `OMEGA_AUTO_EXECUTE=0` refuses all silent execution.
+
+Approved Python, commands, MCP servers and tests can act with your user privileges. Generated directories provide organizational isolation only. Web grounding can transmit prompt text including expanded files or project details. Keep search disabled for private work. Protect local history and recovery copies. Deletion is irreversible.
+
+See [permission and data boundaries](SECURITY.md) for command filters, audit coverage and automatic execution risks.
 
 ## MCP servers (optional)
 
@@ -140,66 +153,28 @@ Set `OMEGA_MCP_SERVERS` in `.env` to expose external MCP tools to `/mcp <task>`
 
 ```bash
 # JSON argv lists
-OMEGA_MCP_SERVERS=[["uvx","serena-agent","start-mcp-server","--context","ide","--project","/home/hari/omega"],["npx","-y","@playwright/mcp@latest"]]
+OMEGA_MCP_SERVERS=[["uvx","serena-agent","start-mcp-server","--context","ide","--project","."],["npx","-y","@playwright/mcp@latest"]]
 ```
 
-Requires `pip install "mcp[cli]"` (already in the venv). Run `/mcp` to
+Requires `pip install "mcp[cli]"`. Run `/mcp` to
 connect; `uvx`/`npx` must be on PATH.
 
-## Project layout
+## Development and testing
 
-```
-main.py            CLI entry point (model selector, REPL, streaming)
-config.py          env-driven configuration (.env)
-core/
-  engine.py        model transport — Ollama + OpenAI-compatible providers, fallback chain,
-                   per-capability model routing (streaming, retry, health)
-  memory.py        MemoryManager — bounded, persisted, auto-summarized memory
-  agent.py         OmegaAgent — one agent, all capabilities, routing
-  project.py       project intelligence — persistent per-project profiles (/project)
-  logger.py        structured logging
-capabilities/
-  base.py          BaseCapability ABC + Result
-  prompts.py       versioned system prompts + router few-shot examples
-  research.py · deep_research.py · market_analysis.py
-  code_writer.py · code_debugger.py · chat.py
-  jarvis.py        tool-loop executor for machine tasks
-tools/
-  web_search.py    DuckDuckGo + page extraction (trafilatura), source-cited grounding
-  registry.py      ToolRegistry + tool loop (≤5 iterations) + permission gate hook
-  permissions.py   permission tiers, danger patterns, audit.jsonl
-  desktop.py       open_url · find_file · run_command · launch_app · save_text · delete_file · joke
-  mcp_bridge.py    stdio MCP client → registers remote tools in the registry
-  sandbox.py       isolated subprocess code execution (no eval/exec)
-  file_io.py       safe read/save with path-traversal guard
-rag/
-  store.py         ChromaDB + Ollama embedding index
-  ingest.py        document chunking + retrieval context
-tests/             unit/integration tests + prompt-regression suite
-```
-
-## Testing
+Install the full dependencies and run the automated suite from the repository root.
 
 ```bash
-.venv/bin/pytest                        # offline unit/integration (no model needed)
-OMEGA_RUN_PROMPT=1 .venv/bin/pytest tests/test_prompt_regression.py
-                                        # against your real local model
+.venv/bin/python -m pip install -r requirements.txt 'mcp[cli]==2.3.0'
+.venv/bin/python -B -m pytest -q -ra
+.venv/bin/python -B -m pip check
 ```
 
-## Security model
-
-- Generated code runs in a sandboxed subprocess — never `eval`/`exec`.
-- Sandbox: temp dir, wall-clock timeout, CPU/memory `rlimit`s; network is
-  dropped when `unshare` is available (root), otherwise best-effort.
-- File reads/saves restricted to the project dir and `~/.omega`.
-- API keys are only read from `.env` and scrubbed from persisted history.
-- Machine actions are tiered: silent (`OMEGA_AUTO_TOOLS`) vs confirmed
-  (`Allow? [y/N]`), unknown tools always ask, dangerous shell patterns are
-  refused outright, and every decision lands in `~/.omega/audit.jsonl`.
-- Shell access is allowlist-only, single-command, no pipes/redirects/chaining;
-  `run_python` never executes model output in-process.
+The release suite passed 345 tests with 10 optional live prompt checks skipped. See [module inventory](OMEGA_MODULE_INVENTORY.md), [execution flow](OMEGA_ARCHITECTURE.md), [testing in an isolated copy](TESTING.md) and [security limitations](SECURITY.md).
 
 ## Configuration
 
-See `.env.example` for every `OMEGA_*` option (model, backend, timeouts,
-memory budget, search settings, data dir, log level).
+See [configuration](CONFIGURATION.md). Shell variables take precedence over `.env.local`, then `.env`, then built-in defaults. Keep private settings out of version control.
+
+## Roadmap
+
+Upcoming work focuses on enforceable execution isolation, boundaries for external search, retry context and recovery across interrupted multi-file edits. RAG command dispatch and index freshness remain open. See the [roadmap](OMEGA_DEVELOPMENT_ROADMAP.md) and [changelog](CHANGELOG.md).

@@ -1,5 +1,18 @@
 # Changelog
 
+## v0.3.0 — Local-First Assistant Foundation
+
+- Default to local Hermes 3 with configurable context, threads, concurrency and model residency. Add session thinking controls for supported models, diagnostics and optional benchmarks.
+- Route common JARVIS requests without inference. Preserve permission decisions, bounded results, exit codes and denial status across tool calls.
+- Preflight approved pytest targets, scope test evidence and distinguish generated drafts from verified checks.
+- Isolate new projects, preview edits, require approval and keep recovery copies for replaced files.
+- Discover existing Obsidian vaults, create missing starter notes on request and answer from the dedicated OMEGA Memory workspace through local Ollama.
+- Validate with 345 passing tests and 10 optional live skips. See [security boundaries](SECURITY.md) before enabling automation.
+
+### Earlier development history
+
+> Historical session records. For current validation, limitations and priorities see the [audit](OMEGA_CODEBASE_AUDIT.md) and [roadmap](OMEGA_DEVELOPMENT_ROADMAP.md).
+
 ## 2026-11-13 — Session 2 (architecture transformation)
 
 - **Hybrid model routing** (`OMEGA_MODEL_ROUTING`, JSON): per-capability model selection — light local models for chat/research, strong/cloud models for code and engineering. Default key supported; unlisted capabilities use the startup model. Verified live.

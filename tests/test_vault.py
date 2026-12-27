@@ -7,12 +7,14 @@ import main
 from core.vault import note_context
 
 
-def test_vault_retrieves_current_markdown_and_excludes_hidden_and_symlinked_notes(tmp_path):
-    vault = tmp_path / "vault"
+def test_vault_retrieves_current_markdown_and_excludes_hidden_and_symlinked_notes(tmp_path, monkeypatch):
+    monkeypatch.setattr(main.Config, "VAULT_DIR", str(tmp_path))
+    (tmp_path / ".obsidian").mkdir()
+    vault = tmp_path / "OMEGA Memory"
     vault.mkdir()
     note = vault / "Onboarding.md"
     note.write_text("The onboarding priority is activation.", encoding="utf-8")
-    hidden = vault / ".obsidian"
+    hidden = vault / ".hidden"
     hidden.mkdir()
     (hidden / "private.md").write_text("Private onboarding evidence.", encoding="utf-8")
     outside = tmp_path / "outside.md"
@@ -27,7 +29,9 @@ def test_vault_retrieves_current_markdown_and_excludes_hidden_and_symlinked_note
 
 
 def test_vault_ask_uses_local_model_and_displays_evidence(tmp_path, monkeypatch):
-    (tmp_path / "Goals.md").write_text("Onboarding is the priority.", encoding="utf-8")
+    (tmp_path / ".obsidian").mkdir()
+    (tmp_path / "OMEGA Memory").mkdir()
+    (tmp_path / "OMEGA Memory" / "Goals.md").write_text("Onboarding is the priority.", encoding="utf-8")
     monkeypatch.setattr(main.Config, "VAULT_DIR", str(tmp_path))
     console = Console(record=True)
     monkeypatch.setattr(main, "console", console)

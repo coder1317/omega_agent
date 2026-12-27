@@ -163,8 +163,9 @@ def test_tool_loop_executes_then_answers():
             if messages[-1]["role"] == "user":
                 return {"message": {
                     "content": "",
-                    "tool_calls": [{"function": {"name": "double", "arguments": {"x": "11"}}}],
+                    "tool_calls": [{"function": {"name": "double", "arguments": {"x": 11}}}],
                 }}
+            assert messages[-1]["content"] == "22"
             return {"message": {"content": "the doubled value is 22"}}
 
         def tool_response(self, data):

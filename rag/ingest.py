@@ -8,6 +8,7 @@ import re
 from pathlib import Path
 
 from core.logger import get_logger
+from tools.file_io import in_vault
 
 log = get_logger("rag_ingest")
 
@@ -52,7 +53,7 @@ def ingest_text(store, source: str, text: str) -> int:
 
 
 def ingest_file(store, path: Path) -> int:
-    if path.suffix.lower() not in _EXTS:
+    if path.suffix.lower() not in _EXTS or in_vault(path.resolve()):
         return 0
     try:
         text = path.read_text(errors="replace")
@@ -81,6 +82,12 @@ def retrieval_context(store, query: str, k: int = 4) -> tuple[str, list[str]]:
     names = []
     for r in results:
         src = (r.get("metadata") or {}).get("source", "unknown")
+        # Older indexes can contain vault paths from before ingestion was restricted.
+        try:
+            if not isinstance(src, str) or in_vault(Path(src).expanduser().resolve()):
+                continue
+        except (OSError, ValueError, RuntimeError):
+            continue
         names.append(src)
         blocks.append(f"## From: {src}\n{r.get('text', '')[:1200]}")
     return "\n\n".join(blocks), names

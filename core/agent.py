@@ -24,6 +24,7 @@ from core.memory import MemoryManager
 from tools import desktop
 from tools.permissions import build_gate
 from tools.registry import ToolRegistry
+from tools.result import ToolResult
 from tools.web_search import WebSearch
 
 log = get_logger("agent")
@@ -64,7 +65,7 @@ class OmegaAgent:
                     "dev_plan",
                     {"summary": plan["summary"],
                      "files": [f["path"] for f in plan["files"]],
-                     "test_command": plan["test_command"]},
+                     "test_command": plan["test_command"], "preflight": plan["preflight"]},
                 )) if confirm_fn else None
             ),
         )
@@ -116,7 +117,7 @@ class OmegaAgent:
                 },
                 "required": ["target"],
             },
-            desktop.open_url,
+            desktop.open_url_result,
         )
         self.registry.register(
             "find_file",
@@ -130,7 +131,7 @@ class OmegaAgent:
                 },
                 "required": ["name"],
             },
-            desktop.find_file,
+            desktop.find_file_result,
         )
         self.registry.register(
             "read_file",
@@ -146,7 +147,7 @@ class OmegaAgent:
             "tell_joke",
             "Return a random programming joke.",
             {"type": "object", "properties": {}},
-            lambda: desktop.tell_joke(),
+            lambda: ToolResult("tell_joke", "success", desktop.tell_joke()),
         )
         self.registry.register(
             "run_command",
@@ -157,12 +158,12 @@ class OmegaAgent:
                 "properties": {"command": {"type": "string", "description": "the command to run"}},
                 "required": ["command"],
             },
-            desktop.run_command,
+            desktop.run_command_result,
         )
         self.registry.register(
             "run_python",
             "Execute a short Python snippet in an isolated sandbox (memory/CPU/time limited, "
-            "no network) and return stdout/stderr.",
+            "network isolation is best effort) and return stdout/stderr.",
             {
                 "type": "object",
                 "properties": {"code": {"type": "string", "description": "python source to run"}},
@@ -181,7 +182,7 @@ class OmegaAgent:
                 },
                 "required": ["path", "content"],
             },
-            desktop.save_text,
+            desktop.save_text_result,
         )
         self.registry.register(
             "delete_file",
@@ -191,7 +192,7 @@ class OmegaAgent:
                 "properties": {"path": {"type": "string", "description": "file path to delete"}},
                 "required": ["path"],
             },
-            desktop.delete_file,
+            desktop.delete_file_result,
         )
         self.registry.register(
             "launch_app",
@@ -201,32 +202,34 @@ class OmegaAgent:
                 "properties": {"app": {"type": "string", "description": "terminal/browser/files/editor/calculator/settings"}},
                 "required": ["app"],
             },
-            desktop.launch_app,
+            desktop.launch_app_result,
         )
 
-    def _tool_web_search(self, query: str) -> str:
+    def _tool_web_search(self, query: str) -> ToolResult:
         results = self.search.search(query)
-        return "\n".join(f"{r['title']} — {r['url']}\n{r.get('snippet', '')[:400]}" for r in results) or "No results."
+        if not results:
+            return ToolResult("web_search", "unknown", "No results or search unavailable.")
+        text = "\n".join(f"{r['title']} — {r['url']}\n{r.get('snippet', '')[:400]}" for r in results)
+        return ToolResult("web_search", "success", text)
 
-    def _tool_read_file(self, path: str) -> str:
+    def _tool_read_file(self, path: str) -> ToolResult:
         from tools.file_io import read_file
 
         text, err = read_file(path)
         if err:
-            return err
-        return (text or "")[: Config.TOOL_RESULT_MAX_CHARS]
+            return ToolResult("read_file", "failed", error=err)
+        return ToolResult("read_file", "success", text or "")
 
-    def _tool_run_python(self, code: str) -> str:
+    def _tool_run_python(self, code: str) -> ToolResult:
         from tools.sandbox import run_python
 
         r = run_python(code)
-        parts = []
-        if r.get("stdout"):
-            parts.append(f"stdout:\n{r['stdout']}")
-        if r.get("stderr"):
-            parts.append(f"stderr:\n{r['stderr']}")
-        parts.append(f"exit={r.get('returncode')} timed_out={r.get('timed_out')}")
-        return "\n".join(parts)
+        if r.get("timed_out"):
+            return ToolResult("run_python", "timed_out", error="Python execution timed out.")
+        if r.get("status") in {"unavailable", "failed"}:
+            return ToolResult("run_python", r["status"], error="Python execution unavailable or failed.")
+        return ToolResult.process("run_python", r.get("returncode"), r.get("stdout", ""),
+                                  r.get("stderr", ""), truncated=r.get("truncated", False))
 
     @staticmethod
     def _default_confirm(tool: str, args: dict) -> bool:
@@ -249,10 +252,11 @@ class OmegaAgent:
         models = self.engine.list_models()
         memory_size = len(self.memory.get_context())
         if not healthy:
-            return "❌ Ollama offline. Run `ollama serve` and pull a model first."
+            return "❌ Model service unavailable. Run /doctor.\n" + self.engine.thinking_status()
         return (
-            f"✅ Ollama online\n"
+            f"✅ {self.engine.provider} online\n"
             f"   Model: {self.engine.model}\n"
+            f"   {self.engine.thinking_status()}\n"
             f"   Search: {'enabled (' + self.search.backend + ')' if self.search.enabled else 'disabled'}\n"
             f"   Memory: {memory_size} messages | RAG: {'ready' if self._rag else 'not loaded'}\n"
             f"   Tools: {', '.join(self.registry.names())}\n"
@@ -306,7 +310,7 @@ class OmegaAgent:
         if cap is None:
             return Result(False, "", error=f"Unknown capability '{capability}'")
         # hybrid routing: per-capability model override (None = engine's model)
-        cap.model = Config.MODEL_ROUTING.get(capability) or Config.MODEL_ROUTING.get("default")
+        cap.model = Config.route_model(capability)
         ctx = history if history is not None else self.memory.get_context()
         try:
             options = {"use_mcp": True} if capability == "jarvis" and use_mcp else {}
@@ -319,6 +323,13 @@ class OmegaAgent:
 
         self.last_result = result
         if result.success and result.output:
+            if getattr(result, "metadata", {}).get("local_turn"):
+                self.memory.add_local_turn(task, result.metadata["memory_summary"])
+                return result
             self.memory.add_user(task)
-            self.memory.add_assistant(result.output[:4000])
+            if capability in ("dev", "jarvis"):
+                # Do not persist command output or file contents from tool replies.
+                self.memory.add_assistant(result.metadata.get("memory_summary", "Unverified response."))
+            else:
+                self.memory.add_assistant(result.output[:4000])
         return result

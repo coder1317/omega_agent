@@ -183,7 +183,7 @@ def test_stream_strips_think_block_spanning_chunks(monkeypatch):
     assert "".join(engine.chat_stream("sys", "user")) == "Answer"
 
 
-def test_stream_recovers_output_when_think_block_never_closes(monkeypatch):
+def test_stream_withholds_unclosed_think_block_and_records_limit(monkeypatch):
     lines = [
         json.dumps({"message": {"content": "<think>partial reasoning that never ends"}}),
         json.dumps({"done": True, "done_reason": "length"}),
@@ -191,8 +191,9 @@ def test_stream_recovers_output_when_think_block_never_closes(monkeypatch):
     engine = make_engine(monkeypatch)
     monkeypatch.setattr(engine, "_http_post_stream", lambda u, j, t: FakeResponse(lines=lines))
     out = "".join(engine.chat_stream("sys", "user"))
-    assert "never ends" in out
-    assert out != ""
+    assert out == ""
+    assert engine._last_done == "length"
+    assert "never ends" not in str(engine.last_stats)
 
 
 def test_stream_ignores_thinking_field(monkeypatch):

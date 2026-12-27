@@ -9,3 +9,37 @@ __pycache__/
 .aws/
 .codex/
 .agents/
+
+# Local state and credentials
+.omega/
+.obsidian/
+OMEGA Memory/
+*.pem
+*.key
+*.p12
+*.pfx
+credentials*.json
+*.sqlite*
+*.db
+*.log
+audit.jsonl
+history.json
+recovery/
+generated/
+chroma/
+reports/
+venv/
+.coverage
+.mypy_cache/
+.ruff_cache/
+playwright-report/
+test-results/
+benchmark*.json*
+benchmark*.csv
+
+# Local experiments
+/bot.py
+/todo.py
+/src/App.js
+/src/TodoList.js
+/tests/App.test.js

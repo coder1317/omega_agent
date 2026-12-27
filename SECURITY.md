@@ -1,23 +1,12 @@
-# Security Model
+# Current permission and data boundaries
 
-## Permission tiers
-- **auto** (`OMEGA_AUTO_TOOLS`): `web_search, open_url, find_file, tell_joke, read_file, run_python` — run silently only when `OMEGA_AUTO_EXECUTE=1`.
-- **confirm**: `run_command, launch_app, save_text, delete_file` — always ask `Allow? [y/N]`. Unclassified tools (including every MCP tool) always land in confirm; explicit confirm entries beat auto.
-- **dev plan approval**: the `/dev` loop additionally requires plan approval before any file is written; each write is still individually gated and audited.
+Read the [audit](OMEGA_CODEBASE_AUDIT.md) before allowing automation. These are implementation limits as of v0.3.0.
 
-## Hard refusals (before the gate)
-- Dangerous shell patterns: sudo, rm -rf, mkfs, dd if=, shutdown/reboot, fork bomb, curl|sh, chmod 777, chown -R, mv → /dev/null.
-- Shell metacharacters (`&&`, `;`, `|`, `>`, backticks, `$()`...) — single-command allowlist only (`ls`, `git`, `pytest`, `python3 -m pytest`, ...).
-- `env`/`printenv` removed (secret dump); arbitrary `python3` refused — code execution goes through the sandbox (`run_python`: subprocess, rlimits, temp dir, best-effort network block).
-
-## Data protection
-- File reads/writes/deletes restricted to the project dir and `~/.omega` (path-traversal guarded).
-- Persisted history is regex-scrubbed for leaked secrets; audit-log args redact password/token/secret/api_key keys and truncate long values.
-- API keys come only from `.env`/environment; never in source or logs.
-
-## Audit trail
-Every tool decision (auto/confirmed/denied/failed) appends to `~/.omega/audit.jsonl`. Review with `/audit 20`.
-
-## Known limitations
-- Sandbox network isolation is enforced only when running as root (`unshare -rn`); otherwise proxy-blocking is best-effort.
-- The dev loop's test command runs with the user's permissions after explicit approval — by design, gated by the confirm tier.
+- Registered tools use the configured gate. Explicit confirm entries take precedence. Unclassified names require confirmation. OMEGA_AUTO_EXECUTE=0 denies auto-tier calls while confirm-tier prompts remain available.
+- Defaults allow silent web_search, open_url, find_file, tell_joke and read_file. run_python now requires confirmation by default. Existing explicit tier settings can override defaults. Treat generated Python as code running with user privileges. Temporary cwd, timeouts and resource limits provide no filesystem confinement. Network isolation depends on successful unshare. Proxy settings alone are insufficient.
+- run_command uses an executable list, argument splitting and metacharacter checks after approval. The dangerous-pattern helper remains disconnected. Command output uses temporary streams with bounded reads. Temporary storage can still grow until exit or timeout. Approved commands and test runners can affect resources beyond the working directory.
+- Direct save_text and report saves refuse overwrites. Development edits use gated staging, original checks, private recovery copies and atomic per-file installation. Linked destinations, tests and selected sensitive paths are rejected. Deletion remains irreversible. Keep independent backups. Path checks and rollback do not guarantee protection from hostile concurrent filesystem changes, crashes or malicious programs. File replacement preserves mode bits but cannot preserve all metadata.
+- Generated projects have a separate directory, not a process sandbox. Test code, plugins and approved shell commands retain user privileges. Check test relevance, runner and working directory. The recovery area contains private original content. Explicit /vault init uses exclusive creation for missing notes and refuses linked destinations. Ordinary file access and RAG ingestion exclude marked vaults. Existing indexes are retained and retrieval filters recognizable vault paths. Review any older copies with missing or stale source information separately. Neither location is a secret store.
+- The JSONL file records permission decisions on a best-effort basis. It lacks execution outcomes and tamper protection. Argument values are masked except exact bare ls and pwd commands. Tool responses stay out of automatic assistant history. Original user prompts, including expanded files, may still persist. Sensitive observations can still reach the configured model. Protect history, reports, profiles, indexes and logs as private data.
+- Web grounding, model requests and CLI operations are outside the registry. Disable search with OMEGA_SEARCH_BACKEND=none for private work and inspect provider, model routes and fallback settings. A loopback endpoint alone cannot establish where a model runs. /vault ask checks loopback and uses the selected model or OMEGA_VAULT_MODEL. Ollama inference filters cloud names and remote inventory entries. This relies on trusted server metadata.
+- MCP startup launches configured programs on explicit request. Only configure trusted servers. Keep .env and .env.local private. Only .env.example belongs in version control.

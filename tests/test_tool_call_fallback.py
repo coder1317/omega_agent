@@ -105,9 +105,11 @@ def test_run_tool_loop_gate_blocks_text_call_too():
     executed = []
     reg.register("run_command", "d", {}, lambda command: executed.append(command) or "out")
     reg.set_gate(lambda t, a: (False, "permission denied by user"))
-    text, _ = run_tool_loop(FakeEngine(), "sys", "run ls", reg, max_iterations=5)
+    engine = FakeEngine()
+    text, _ = run_tool_loop(engine, "sys", "run ls", reg, max_iterations=5)
     assert executed == []
-    assert "final" in text
+    assert "denied" in text and "final" not in text
+    assert engine.calls == 2
 
 
 def test_run_tool_loop_structured_calls_win():

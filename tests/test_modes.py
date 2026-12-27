@@ -58,7 +58,8 @@ def test_reported_todo_request_creates_file_through_cli(tmp_path, monkeypatch, c
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(Config, "DATA_DIR", tmp_path / "data")
     monkeypatch.setattr(Config, "MODE", "jarvis")
-    agent = OmegaAgent(confirm_fn=lambda *_: True)
+    approve = Mock(return_value=True)
+    agent = OmegaAgent(confirm_fn=approve)
     monkeypatch.setattr(agent.engine, "is_healthy", lambda: True)
     monkeypatch.setattr(main, "OmegaAgent", lambda **_: agent)
     monkeypatch.setattr(main, "_pick_model", lambda _: None)
@@ -83,10 +84,19 @@ document.querySelector('button').onclick = () => {
 
     main.main([])
 
-    assert (tmp_path / "todo/index.html").read_text() == html
+    from pathlib import Path
+    project = Path(agent.last_result.metadata["project_dir"])
+    assert project.parent == Config.DATA_DIR / "generated"
+    assert not (tmp_path / "todo").exists()
+    assert (project / "todo/index.html").read_text() == html
     assert chat.call_count == 2
     agent.capabilities["jarvis"].mcp_loader.assert_not_called()
     output = capsys.readouterr().out
     assert "Type /help" in output
-    assert "Done: Create a todo app" in output
-    assert "grep add-task todo/index.html" in output
+    assert "Done: Create a todo app" not in output
+    assert "grep found a text match" in output
+    assert "Functionality unverified" in output
+    assert agent.last_result.metadata["command_succeeded"] is True
+    assert agent.last_result.metadata["verified"] is False
+    assert any(c.args[1]["command"] == "grep add-task todo/index.html"
+               for c in approve.call_args_list if c.args[0] == "run_command")

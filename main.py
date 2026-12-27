@@ -1,8 +1,7 @@
 """
 OMEGA AGENT — CLI entry point.
 
-One agent, multiple capabilities, and a selectable model. Model selected at startup
-(free choice, persisted to .env) and switchable live via /model.
+One agent, multiple capabilities, and a selectable model. Model selected per session and switchable live via /model.
 """
 
 import os
@@ -39,12 +38,17 @@ BANNER = Panel(
         "/debug <code>   debug code   (or /debug @file.py)\n"
         "/jarvis <task>  one-shot laptop task (without switching modes)\n"
         "/dev <task>     engineering loop: plan → approve → implement → test → verify\n"
+        "/recover [id]   list recovery IDs or review a restore\n"
+        "/vault status   show memory scope and availability\n"
+        "/vault init     add missing OMEGA Memory folders and notes\n"
         "/project scan   scan this project into a persistent profile (/project ask <q>)\n"
         "/audit [n]      show the last n audit-log entries\n"
         "/mcp            connect configured MCP servers and list tools\n"
         "/mcp <task>     run a laptop task with MCP tools\n"
         "/help           show commands\n"
+        "/doctor         offline-capable diagnostics\n"
         "/status         check connection\n"
+        "/think on|off|status   session thinking mode\n"
         "/model <name>   switch model\n"
         "/vault ask <q>  answer from your configured Obsidian notes\n"
         "/rag ingest <path>   index docs into knowledge base\n"
@@ -60,7 +64,8 @@ BANNER = Panel(
 
 
 def _update_env(key: str, value: str) -> None:
-    env_path = Path.cwd() / ".env"
+    local = Path(__file__).with_name(".env.local")
+    env_path = local if Path.cwd() == local.parent and local.is_file() else Path.cwd() / ".env"
     lines = []
     if env_path.exists():
         lines = env_path.read_text().splitlines()
@@ -80,7 +85,7 @@ def _pick_model(agent: OmegaAgent) -> str:
     except Exception:
         models = []
     if not models:
-        console.print("[red]No models found and Ollama is unreachable.[/red]")
+        console.print("[red]No eligible models found. Run main.py --doctor.[/red]")
         raise SystemExit(1)
     last = os.environ.get("OMEGA_MODEL", "")
     default_idx = None
@@ -89,21 +94,21 @@ def _pick_model(agent: OmegaAgent) -> str:
             default_idx = i
             break
     console.print(Panel(f"Using [bold]{agent.engine.model}[/bold]\nAvailable:\n"
-                        + "\n".join(f"  [{i}] {m} {'(last used)' if i == default_idx else ''}" for i, m in enumerate(models)),
+                        + "\n".join(f"  [{i}] {m} {'(configured)' if i == default_idx else ''}" for i, m in enumerate(models)),
                     title="Model selector", style="blue"))
-    current_idx = models.index(agent.engine.model) if agent.engine.model in models else 0
-    choice = Prompt.ask("Pick a model by number (Enter = current)", default=str(current_idx))
-    try:
-        idx = int(choice)
-        if 0 <= idx < len(models):
-            chosen = models[idx]
+    current = agent.engine.model
+    if current not in models and f"{current}:latest" in models:
+        current = f"{current}:latest"
+    while True:
+        if current in models:
+            choice = Prompt.ask("Pick a model by number (Enter = current)", default=str(models.index(current)))
+        else:
+            choice = Prompt.ask("Configured model unavailable. Pick a model by number")
+        if choice.isdecimal() and len(choice) <= 9 and int(choice) < len(models):
+            chosen = models[int(choice)]
             agent.engine.model = chosen
-            _update_env("OMEGA_MODEL", chosen)
             return chosen
-    except ValueError:
-        if default_idx is not None:
-            return models[default_idx]
-    return agent.engine.model
+        console.print("Choose a listed model number.")
 
 
 def _run_task(agent: OmegaAgent, capability: str, task: str, *, use_mcp: bool = False) -> None:
@@ -141,7 +146,7 @@ def _run_task(agent: OmegaAgent, capability: str, task: str, *, use_mcp: bool = 
     if not isinstance(result, Result):
         return
     if not result.success:
-        console.print(f"[red]❌ {result.error}[/red]")
+        console.print(result.error, style="red", markup=False)
         return
     if streamed:
         console.print()
@@ -155,13 +160,17 @@ def _run_task(agent: OmegaAgent, capability: str, task: str, *, use_mcp: bool = 
 
 def main(argv: list[str] | None = None) -> None:
     args = argv if argv is not None else sys.argv[1:]
+    if args in (["/vault", "status"], ["/vault", "init"]):
+        _vault_command(None, args[1])
+        return
+    if args in (["/doctor"], ["--doctor"]):
+        from core.doctor import report
+        console.print(report(), markup=False, highlight=False)
+        return
     agent = OmegaAgent(model=Config.MODEL)
 
     if not agent.engine.is_healthy():
-        console.print("[red]❌ Cannot reach Ollama at "
-                      f"{Config.OLLAMA_URL}.[/red]\n"
-                      "Run `ollama serve` first, then pull a model, e.g.:\n"
-                      "  ollama pull qwen3.5:4b\n")
+        console.print("[red]Model service unavailable. Run main.py --doctor for diagnostics.[/red]")
         raise SystemExit(1)
 
     _pick_model(agent)
@@ -183,6 +192,19 @@ def main(argv: list[str] | None = None) -> None:
             break
         elif raw == "/help" or _HELP_QUESTION.fullmatch(raw):
             console.print(BANNER)
+        elif raw == "/doctor":
+            from core.doctor import report
+            console.print(report(agent), markup=False, highlight=False)
+        elif raw.split(maxsplit=1)[0] == "/think":
+            option = raw.partition(" ")[2].strip().lower()
+            if option not in {"on", "off", "status"}:
+                console.print("Usage: /think on | /think off | /think status")
+                continue
+            if option != "status":
+                agent.engine.thinking = option == "on"
+            console.print(agent.engine.thinking_status(), markup=False)
+            if option == "status":
+                console.print(agent.engine.generation_status(), markup=False)
         elif raw == "/status":
             console.print(agent.status())
         elif raw == "/clear":
@@ -191,10 +213,11 @@ def main(argv: list[str] | None = None) -> None:
         elif raw.startswith("/model "):
             name = raw.split(" ", 1)[1].strip()
             if agent.switch_model(name):
-                _update_env("OMEGA_MODEL", name)
                 console.print(f"✅ Model switched to [bold]{name}[/bold]")
             else:
                 console.print(f"❌ Model '{name}' not in available list. Try `/status`.")
+        elif raw == "/recover" or raw.startswith("/recover "):
+            _recover_command(agent, raw.removeprefix("/recover").strip())
         elif raw == "/vault" or raw.startswith("/vault "):
             _vault_command(agent, raw.removeprefix("/vault").strip())
         elif raw.startswith("/rag "):
@@ -249,7 +272,9 @@ _BUILD_REQUEST = re.compile(
 def _task_capability(task: str, mode: str) -> str:
     if mode != "jarvis" or _GREETING.fullmatch(task):
         return "chat"
-    if _BUILD_REQUEST.search(task):
+    request = re.sub(r"^(?:he+y+[, ]+)?(?:omega[, ]+)?(?:please |i want you to |can you )?",
+                     "", task.strip(), flags=re.I)
+    if _BUILD_REQUEST.match(request):
         return "dev"
     return "jarvis"
 
@@ -373,32 +398,62 @@ def _save_command(agent: OmegaAgent, raw: str) -> None:
         console.print("[red]Could not save (path denied or invalid).[/red]")
 
 
-def _vault_command(agent: OmegaAgent, arg: str) -> None:
-    from core.vault import note_context
+def _recover_command(agent, key):
+    from tools.edits import EditError, recover
+    try:
+        if not key:
+            directory = Config.DATA_DIR / "recovery"
+            if not directory.is_dir() or directory.resolve() != directory.absolute():
+                console.print("No recovery directory available.")
+                return
+            entries = [p for p in directory.iterdir() if re.fullmatch("[0-9a-f]{32}", p.name)
+                       and not p.is_symlink() and (p / "manifest.json").is_file()]
+            for path in sorted(entries, key=lambda p: p.stat().st_mtime, reverse=True)[:20]:
+                console.print(f"/recover {path.name}")
+            return
+        inverse = recover(agent.registry, key)
+        console.print(f"Restored reviewed files. Undo with /recover {inverse}" if inverse
+                      else "Original contents already present.")
+    except EditError as exc:
+        console.print(str(exc), style="red", markup=False)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        console.print("Recovery unavailable. Inspect the private backup and permissions.")
 
-    action, _, question = arg.partition(" ")
-    question = question.strip()
-    if action != "ask" or not question:
-        console.print("Usage: /vault ask <question>")
-        return
-    if not Config.VAULT_DIR:
-        console.print("Set OMEGA_VAULT_DIR to the Obsidian notes folder you want to search.")
-        return
-    root = Path(Config.VAULT_DIR).expanduser()
-    if not root.is_dir():
-        console.print(
-            f"Obsidian notes folder does not exist: {root}\n"
-            "Set OMEGA_VAULT_DIR to your actual vault or a notes folder inside it.",
-            markup=False,
-        )
-        return
-    engine = agent.engine
-    endpoint = urlsplit(engine.base_url)
-    if engine.provider != "ollama" or endpoint.hostname not in {"localhost", "127.0.0.1", "::1"}:
-        console.print("Vault questions require a local Ollama endpoint.")
-        return
 
-    context, names = note_context(root, question)
+def _vault_command(agent: OmegaAgent | None, arg: str) -> None:
+    from core.vault import VaultError, note_context, prepare_workspace, selected_workspace, workspace_status
+
+    try:
+        if arg in ("", "status", "init"):
+            if arg == "init":
+                prepare_workspace()
+            console.print(workspace_status(), markup=False, highlight=False)
+            return
+        action, _, question = arg.partition(" ")
+        question = question.strip()
+        personal = question == "--personal" or question.startswith("--personal ")
+        if personal:
+            question = question.removeprefix("--personal").strip()
+        if action != "ask" or not question or agent is None:
+            console.print("Usage: /vault status | /vault init | /vault ask <question>")
+            return
+        engine = agent.engine
+        endpoint = urlsplit(engine.base_url)
+        if (engine.provider != "ollama" or endpoint.scheme not in {"http", "https"}
+                or endpoint.username is not None or endpoint.hostname not in {"localhost", "127.0.0.1", "::1"}):
+            console.print("Vault questions require a local Ollama endpoint.")
+            return
+        root = selected_workspace()
+        if root is None or not root.is_dir():
+            console.print("Select an existing vault with OMEGA_MEMORY_ROOT and run /vault init.")
+            return
+        context, names = note_context(root, question, personal=personal)
+    except VaultError as exc:
+        console.print(str(exc), markup=False, highlight=False)
+        return
+    except (OSError, RuntimeError, ValueError):
+        console.print("Workspace unavailable. Check the vault location, permissions and links.")
+        return
     if not context:
         console.print("No matching notes. Try a term from a note title or its text.")
         return
@@ -410,14 +465,16 @@ def _vault_command(agent: OmegaAgent, arg: str) -> None:
     message = f"Question: {question}\n\nNote excerpts:\n{context}"
     has_output = False
     try:
-        for delta in engine.chat_stream(system, message, temperature=0.1, max_tokens=600, model="lfm3:1.7b"):
+        for delta in engine.chat_stream(system, message, temperature=0.1, max_tokens=600, model=Config.VAULT_MODEL or engine.model):
             has_output = has_output or bool(delta.strip())
             console.print(delta, end="", markup=False, highlight=False, soft_wrap=True)
-    except (OllamaError, requests.exceptions.RequestException) as exc:
-        console.print(f"\nVault answer interrupted: {exc}", markup=False)
+    except (OllamaError, requests.exceptions.RequestException):
+        console.print("\nVault answer interrupted. Check the local model with /doctor.")
         return
     console.print()
-    if not has_output:
+    if getattr(engine, "_last_done", "") == "length":
+        console.print("Vault answer truncated at the token limit (600 tokens).")
+    elif not has_output:
         console.print("Ollama returned no answer.")
     console.print("Notes supplied to the model")
     for number, name in enumerate(names, start=1):

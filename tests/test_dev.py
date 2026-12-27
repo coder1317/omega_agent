@@ -2,6 +2,7 @@
 
 import json
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 
@@ -11,6 +12,7 @@ from config import Config
 from core.engine import OllamaEngine
 from core.project import profile_summary, save_profile, scan_project
 from tools.registry import ToolRegistry
+from tools.result import ToolResult
 
 
 # -- hybrid model routing ---------------------------------------------------
@@ -20,7 +22,9 @@ def test_routing_config_parses_json(monkeypatch):
     from core.agent import OmegaAgent
     agent = OmegaAgent(model="m")
     assert agent.capabilities["code_write"].model is None  # set per-run
-    agent.run("code_write", "write a function", history=[])  # engine offline → error Result, fine
+    monkeypatch.setattr(agent.engine, "chat", Mock(return_value="sample"))
+    agent.run("code_write", "write a function", history=[])
+    assert agent.engine.chat.call_args.kwargs["model"] == "big:model"
     assert agent.capabilities["code_write"].model == "big:model"
 
 
@@ -28,7 +32,10 @@ def test_routing_default_key_applies_to_unlisted(monkeypatch):
     monkeypatch.setattr(Config, "MODEL_ROUTING", {"default": "tiny:model"})
     from core.agent import OmegaAgent
     agent = OmegaAgent(model="m")
+    monkeypatch.setattr(agent.search, "ground", Mock(return_value=("", [])))
+    monkeypatch.setattr(agent.engine, "chat", Mock(return_value="answer"))
     agent.run("research", "q", history=[])
+    assert agent.engine.chat.call_args.kwargs["model"] == "tiny:model"
     assert agent.capabilities["research"].model == "tiny:model"
 
 
@@ -108,7 +115,8 @@ def test_file_content_strips_fence():
 
 def test_tests_passed_requires_real_evidence():
     from capabilities.dev import _tests_passed
-    assert _tests_passed("3 passed in 0.1s")
+    assert _tests_passed(dict(runner="pytest", status="success", exit_code=0, evidence="passed", passed=3))
+    assert not _tests_passed("3 passed in 0.1s")
     assert not _tests_passed("")  # empty is not evidence
     assert not _tests_passed("'pytest' is not installed.")
     assert not _tests_passed("(no output, exit 1)")
@@ -129,16 +137,30 @@ class FakeEngine:
         return self.replies.pop(0)
 
 
+@pytest.fixture(autouse=True)
+def dev_workspace(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+
+
 def make_registry(tmp_path, test_outputs):
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests/test_helper.py").write_text("# pre-existing test fixture")
     reg = ToolRegistry()
     reg.set_gate(lambda tool, args: (True, "test-auto"))
-    written = []
+    from tools.desktop import save_text_result
     reg.register("save_text", "d", {"type": "object", "properties": {"path": {}, "content": {}}},
-                 lambda path, content: written.append((path, content)) or f"Saved to {tmp_path / path}")
+                 save_text_result)
     outs = list(test_outputs)
-    reg.register("run_command", "d", {"type": "object", "properties": {"command": {}}},
-                 lambda command: outs.pop(0))
-    reg.written = written
+    def check(command):
+        code, text = outs.pop(0)
+        assert command.startswith("pytest tests/test_helper.py --junitxml=")
+        if code == 0:
+            cases = "".join(f'<testcase name="test_{i}" classname="tests.test_helper"/>' for i in range(3))
+            Path(command.split("--junitxml=")[1]).write_text(
+                f'<testsuite tests="3" errors="0" failures="0" skipped="0">{cases}</testsuite>')
+        return ToolResult.process("run_command", code, text)
+
+    reg.register("run_command", "d", {"type": "object", "properties": {"command": {}}}, check)
     return reg
 
 
@@ -151,12 +173,12 @@ PLAN = json.dumps({
 
 def test_dev_loop_success_on_first_attempt(tmp_path):
     engine = FakeEngine([PLAN, "x = 1\n"])
-    reg = make_registry(tmp_path, ["3 passed in 0.1s"])
+    reg = make_registry(tmp_path, [(0, "3 passed in 0.1s")])
     cap = DevCapability(engine=engine, registry=reg, confirm_plan=lambda p: True)
     result = cap.run("add helper module")
     assert isinstance(result, Result) and result.success
     assert result.metadata["verified"] is True
-    assert reg.written == [("helper.py", "x = 1")]
+    assert (tmp_path / "helper.py").read_text() == "x = 1"
     assert "3 passed" in result.output
 
 
@@ -164,8 +186,8 @@ def test_dev_loop_retries_then_succeeds(tmp_path):
     engine = FakeEngine([PLAN, "x = 1\n",
                          json.dumps({"summary": "fix", "files": [{"path": "helper.py", "reason": "bug"}],
                                      "test_command": "pytest tests/test_helper.py"}),
-                         "x = 2\n"])
-    reg = make_registry(tmp_path, ["[exit 1] 1 failed", "3 passed in 0.1s"])
+                         json.dumps({"old": "x = 1", "new": "x = 2"})])
+    reg = make_registry(tmp_path, [(1, "[exit 1] 1 failed"), (0, "3 passed in 0.1s")])
     cap = DevCapability(engine=engine, registry=reg, confirm_plan=lambda p: True)
     result = cap.run("add helper module")
     assert result.success and result.metadata["attempts"] == 2
@@ -176,8 +198,8 @@ def test_dev_loop_reports_honest_failure(tmp_path):
     engine = FakeEngine([PLAN, "x = 1\n",
                          json.dumps({"summary": "fix", "files": [{"path": "helper.py", "reason": "bug"}],
                                      "test_command": "pytest tests/test_helper.py"}),
-                         "x = 2\n"])
-    reg = make_registry(tmp_path, ["[exit 1] 1 failed", "[exit 1] still failing"])
+                         json.dumps({"old": "x = 1", "new": "x = 2"})])
+    reg = make_registry(tmp_path, [(1, "[exit 1] 1 failed"), (1, "[exit 1] still failing")])
     cap = DevCapability(engine=engine, registry=reg, confirm_plan=lambda p: True)
     result = cap.run("add helper module")
     assert not result.success
@@ -191,7 +213,7 @@ def test_dev_loop_rejection_writes_nothing(tmp_path):
     cap = DevCapability(engine=engine, registry=reg, confirm_plan=lambda p: False)
     result = cap.run("add helper module")
     assert not result.success and "rejected" in result.error
-    assert reg.written == []
+    assert not (tmp_path / "helper.py").exists()
 
 
 def test_dev_loop_bad_plan_json(tmp_path):

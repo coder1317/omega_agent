@@ -1,23 +1,14 @@
-# OMEGA Technical Debt Register
+# OMEGA design debt
 
-| ID | Severity | Area | Debt | Disposition |
-|---|---|---|---|---|
-| TD-1 | P0 | security | `run_command` allowlist: `env`/`printenv` dump secrets; `python3 -c` runs arbitrary code outside the sandbox | **Fixed this pass** — removed from allowlist; python3 routed to sandbox |
-| TD-2 | P0 | hygiene | `omega.py` v1 monolith duplicate, zero imports | **Fixed this pass** — deleted |
-| TD-3 | P1 | architecture | Ollama-only engine; no provider abstraction | **Fixed this pass** — provider layer + fallback chain |
-| TD-4 | P1 | routing | `agent.route()` implemented+tested but never called | Deferred (design decision: plain-text default stays chat/jarvis; wire router in normal mode as opt-in) |
-| TD-5 | P2 | memory | `trim()` while-loop calls LLM summarize per dropped pair; can shrink history pathologically; `messages[:0]` dead expression | **Fixed this pass** — drop without summarize in token loop |
-| TD-6 | P2 | engine | `list_models()` can yield `None` names | **Fixed this pass** |
-| TD-7 | P3 | UX | `/help` in banner text but not implemented as a command | Deferred |
-| TD-8 | P3 | main | `_run_task` dead `on_chunk is None` Markdown branch | Left (harmless; would render only for non-stream callers) |
-| TD-9 | P3 | rag | docstring claims PDF ingest; `_EXTS` lacks `.pdf` | Deferred (needs pdf text extractor dep) |
-| TD-10 | P3 | registry | `run_tool_loop` uses private `engine._request` | Deferred (acceptable intra-package) |
-| TD-11 | P2 | mcp | MCP bridges never disconnected on `/exit`; daemon threads die with process | Deferred (daemon threads make it benign locally) |
-| TD-12 | P4 | voice | No STT/TTS/wake-word despite "Jarvis" branding | Roadmap |
-| TD-13 | P4 | ui | CLI-only interface | Roadmap (web UI / TUI) |
-| TD-14 | P4 | memory | No long-term semantic memory beyond RAG; no user preferences store | Roadmap |
+The [audit](OMEGA_CODEBASE_AUDIT.md) owns defect evidence and severity. The [roadmap](OMEGA_DEVELOPMENT_ROADMAP.md) owns sequencing. These are consolidation opportunities.
 
-Known limitations to disclose (not bugs):
-- Sandbox network isolation only enforced when running as root (`unshare -rn`); otherwise proxy-blocking is best-effort.
-- Sandbox write footprint is the temp dir; reads of the machine are not blocked by rlimits.
-- Prompt-regression tests need a live model (`OMEGA_RUN_PROMPT=1`).
+| Area | Current duplication or disconnected code | Incremental direction |
+|---|---|---|
+| Routing | main.py:240-288 and core/agent.py:273-289 use separate dispatch strategies. capabilities/prompts.py:160-195 lists five classifier targets. tests/test_router.py checks aliases and wiring without exercising route(). | Preserve deterministic CLI routing. Derive optional classifier metadata from registered capabilities. |
+| Transport | core/engine.py centralizes candidates but still duplicates provider header preparation across POST paths. tools/registry.py:170 calls a private transport method. | Centralize request options and add a public tool-turn method behind existing APIs. |
+| Logging | core/logger.py:31-51 defines EngineLog. core/engine.py constructs one but selects the ordinary logger. | Use one logger and record stop reason, actual model and latency consistently. |
+| Prompts | capabilities/base.py:46-62 reads active versions. dev.py:165,172,179 and deep_research.py:28 pin v1. The generic fallback can hide missing prompt keys. | Validate keys at startup and share version selection. |
+| Formatting | Both capabilities/code_writer.py and capabilities/code_debugger.py repeat fence regex and response handling. dev.py:21,75-83 separately extracts fences. | Share detection where appropriate. Keep destructive file preparation separate from display formatting. |
+| Retrieval | capabilities/base.py:33,58-62 has an inactive RAG flag. core/agent.py:41-61 wires no store into capabilities. main.py owns project, document and vault prompts. | Share bounded excerpt assembly with explicit source and privacy controls. |
+| Tool contracts | Registry schemas, desktop constraints, prompt instructions and gate rules are separate. Jarvis declares a temperature and token limit but the tool path uses 0.1 and engine defaults. | Phase 2A added typed outcomes and text adapters. Continue aligning schemas and prompt instructions with executable checks. |
+| Repository | Local state and experiments can enter a release through broad staging. | Review the staged tree against .gitignore and keep local settings private. |
