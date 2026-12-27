@@ -14,6 +14,7 @@ from pathlib import Path
 
 from config import Config
 from core.logger import get_logger
+from tools.file_io import in_vault
 
 log = get_logger("project")
 
@@ -44,12 +45,13 @@ def scan_project(root: Path, max_files: int = 400) -> dict:
         if len(files) >= max_files:
             skipped += 1
             continue
-        if path.is_dir():
+        if path.is_dir() or path.is_symlink():
             continue
         rel = path.relative_to(root)
         if any(part in _SKIP_DIRS or part.startswith(".") for part in rel.parts[:-1]):
             continue
-        files.append(str(rel))
+        if not in_vault(path.parent):
+            files.append(str(rel))
     langs = Counter(_EXT_LANG.get(p.rsplit(".", 1)[-1] and "." + p.rsplit(".", 1)[-1], "") for p in files)
     langs.pop("", None)
     entries = [f for f in files if Path(f).name in _ENTRY_CANDIDATES]
@@ -60,7 +62,7 @@ def scan_project(root: Path, max_files: int = 400) -> dict:
         test_command = f"pytest {'tests' if (root / 'tests').is_dir() else ''}".strip()
     elif any(f.endswith((".js", ".ts")) for f in files):
         pkg = root / "package.json"
-        if pkg.exists():
+        if "package.json" in files:
             try:
                 scripts = json.loads(pkg.read_text()).get("scripts", {})
                 test_command = "npm test" if "test" in scripts else None

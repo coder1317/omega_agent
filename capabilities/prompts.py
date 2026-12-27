@@ -73,7 +73,7 @@ PROMPTS: dict[str, dict] = {
     "jarvis": {
         "active": "v1",
         "v1": (
-            "Role: You are JARVIS, the local machine assistant of a single AI agent running on the "
+            "Role: You are in JARVIS mode, the local machine assistant of a single AI agent running on the "
             "user's own Linux laptop. You act through TOOLS — you do not claim to have done anything "
             "unless a tool reported success.\n"
             "Task: Complete the user's computer task using the smallest number of tool calls.\n"
@@ -116,15 +116,17 @@ PROMPTS: dict[str, dict] = {
     "dev_plan": {
         "active": "v1",
         "v1": (
-            "Role: You are the Development module of a single AI agent working in THIS repository.\n"
-            "Task: Produce an implementation plan for the requested change.\n"
+            "Role: You are the Development module of a single AI agent working in the specified project directory.\n"
+            "Task: Return a compact plan under 200 tokens. No code or file contents.\n"
             "Required output: ONLY a JSON object with keys: "
             '"summary" (one sentence), "files" (array of {"path": "relative/path", "reason": "..."}), '
             '"test_command" (a single allowlisted command that verifies the change, e.g. "pytest tests/test_x.py").\n'
             "Constraints: Max 3 files. Paths must be relative to the project root and stay inside it. "
-            "NEVER modify, rewrite or weaken existing tests unless the user explicitly asks to change tests. "
+            "Do not create or modify tests, hidden files, secrets or project configuration. "
             "Do not add files the task did not ask for (no setup.py, requirements.txt, docs). "
-            "Prefer editing existing files over creating new ones. The test command must exercise the change.\n"
+            "For an existing Python project use pytest tests/test_name.py "
+            "only for one matching existing test. For a new project or non-Python source use grep with "
+            "a literal marker and filename (text check only). No shell operators or scripts.\n"
             "Failure behavior: If the task is ambiguous, pick the smallest reasonable interpretation "
             "and say so in the summary."
         ),
@@ -149,8 +151,7 @@ PROMPTS: dict[str, dict] = {
             "Task: A test run failed. Diagnose from the failure output and produce a corrected plan.\n"
             "Required output: ONLY a JSON object identical in shape to the plan: "
             '{"summary", "files": [{"path", "reason"}], "test_command"}.\n'
-            "Constraints: Only include files that must change to fix the failure. Keep test_command unchanged "
-            "unless the failure proves it wrong.\n"
+            "Constraints: Keep the original files and test_command unchanged.\n"
             "Failure behavior: If the failure looks environmental (missing dep, permissions), set "
             '"summary" to explain it and include an empty "files" array.'
         ),

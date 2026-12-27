@@ -1,5 +1,7 @@
 # OMEGA Progress Ledger
 
+> Historical session records. For current validation, limitations and priorities see the [audit](OMEGA_CODEBASE_AUDIT.md) and [roadmap](OMEGA_DEVELOPMENT_ROADMAP.md).
+
 Persistent progress doc per execution protocol (rule: maintain completed work, remaining work, decisions, blockers, next steps).
 
 ## Session 2026-11-13

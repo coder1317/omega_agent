@@ -13,6 +13,13 @@ from core.logger import get_logger
 log = get_logger("file_io")
 
 
+def in_vault(path: Path) -> bool:
+    """Keep ordinary file reads, project scans and writes outside vaults."""
+    if path.is_relative_to((Config.DATA_DIR / "Obsidian").absolute()):
+        return True
+    return any((directory / ".obsidian").is_dir() for directory in (path, *path.parents))
+
+
 def safe_resolve(raw_path: str, allowed_dirs: list[Path] | None = None) -> Path | None:
     if not raw_path or "@" in raw_path[:1]:
         raw_path = raw_path.lstrip("@")
@@ -23,6 +30,8 @@ def safe_resolve(raw_path: str, allowed_dirs: list[Path] | None = None) -> Path 
         else:
             candidate = candidate.resolve()
     except OSError:
+        return None
+    if in_vault(candidate) or candidate.is_relative_to((Config.DATA_DIR / "recovery").resolve()):
         return None
     allowed = allowed_dirs if allowed_dirs is not None else Config.allowed_dirs()
     for base in allowed:
@@ -54,8 +63,10 @@ def save_report(content: str, name: str | None = None, reports_dir: Path | None 
         filename = name if name.endswith(".md") else f"{name}.md"
     else:
         filename = f"report-{datetime.now():%Y%m%d-%H%M%S}.md"
-    path = safe_resolve(str(out_dir / filename), allowed_dirs=[out_dir, Config.data_dir()])
-    if path is None:
+    from tools.edits import atomic, checked_path, EditError
+    try:
+        path = checked_path(out_dir.absolute(), filename)
+        atomic(path, content.encode("utf-8"), 0o600, None)
+        return path
+    except (EditError, OSError, ValueError):
         return None
-    path.write_text(content, encoding="utf-8")
-    return path

@@ -14,22 +14,18 @@ Requirements covered (see project spec Section 3.1):
 """
 
 import json
-import re
 import time
+from threading import BoundedSemaphore
 from collections.abc import Iterator
 from typing import Any, Callable
 
 import requests
 
-from config import Config
-from core.logger import EngineLog, get_logger
+from config import Config, cloud_tag
+from core.logger import get_logger
+from core.response import AnswerFilter, public_event, public_text as _strip_thinking
 
-log = EngineLog(get_logger("engine"))
-
-
-def _strip_thinking(text: str) -> str:
-    """Remove <think>...</think> blocks that some models output despite think=False."""
-    return re.sub(r"<think>.*?</think>", "", text, flags=re.DOTALL).strip()
+_inference_slots = BoundedSemaphore(Config.MAX_CONCURRENT)
 
 
 class OllamaError(Exception):
@@ -72,7 +68,7 @@ class OllamaEngine:
         max_retries: int | None = None,
     ):
         self.model = model or Config.MODEL
-        self.provider = Config.PROVIDER
+        self.provider = "openai" if Config.PROVIDER == "openai" else "ollama"
         self.base_url = (url or Config.OLLAMA_URL).rstrip("/")
         self.chat_url = f"{self.base_url}/api/chat"
         self.tags_url = f"{self.base_url}/api/tags"
@@ -83,12 +79,58 @@ class OllamaEngine:
         self.max_retries = max_retries if max_retries is not None else Config.MAX_RETRIES
         self._log = get_logger("engine")
         self._last_done: str | None = None
+        self.thinking = Config.THINKING
+        self.last_stats = {}
+
+    def think_parameter(self, model: str | None = None) -> bool | None:
+        """Resolve separately for each routed model and fallback."""
+        name = (model or self.model).lower()
+        if (self.provider != "ollama" or name in Config.THINKING_NATIVE_MODELS
+                or name.split(":")[0].split("/")[-1] == "hermes3"):
+            return None
+        if self.thinking is None:
+            return False if Config.DISABLE_THINKING else None
+        if self.thinking and name not in Config.THINKING_MODELS:
+            return None
+        return self.thinking
+
+    def thinking_status(self) -> str:
+        requested = self.thinking
+        if requested is None and Config.DISABLE_THINKING:
+            requested = False
+        state = "server default" if requested is None else ("on" if requested else "off")
+        note = ""
+        if self.think_parameter() is None:
+            note = " (think omitted for selected model)"
+        if any(self.think_parameter(model) != self.think_parameter()
+               for model in Config.MODEL_ROUTING.values() if not cloud_tag(model)):
+            note += " (model routes may differ)"
+        return f"Thinking: {state}{note}"
+
+    def generation_status(self) -> str:
+        stats = self.last_stats
+        if not stats:
+            return "No generation recorded this session."
+        return (f"Last generation: {stats.get('prompt_eval_count', '?')} input tokens, "
+                f"{stats.get('eval_count', '?')} generated, {stats['elapsed_ms']} ms, "
+                f"stop reason {stats.get('done_reason', 'unknown')}.")
+
+    def _record(self, event, payload, started):
+        self._last_done = event.get("done_reason", "")
+        self.last_stats = {k: v for k, v in event.items() if k != "message"}
+        self.last_stats.update(elapsed_ms=round((time.perf_counter() - started) * 1000, 2),
+                               think=payload.get("think"),
+                               limit=payload.get("options", {}).get("num_predict", payload.get("max_tokens")))
+        self._log.debug("generation %s", self.last_stats)
 
     def count_tokens(self, text: str) -> int:
         return _estimate_tokens(text)
 
-    def _thinks_natively(self) -> bool:
-        return self.model.strip().lower() in Config.THINKING_NATIVE_MODELS
+    def loaded_models(self) -> list[str]:
+        """Read residency without starting any runners."""
+        resp = self._http_get(f"{self.base_url}/api/ps", timeout=3)
+        resp.raise_for_status()
+        return [m["name"] for m in resp.json()["models"] if m.get("name")]
 
     def is_healthy(self) -> bool:
         url = f"{self.openai_base}/models" if self.provider == "openai" else self.tags_url
@@ -109,22 +151,25 @@ class OllamaEngine:
         try:
             resp = self._http_get(self.tags_url, timeout=5)
             resp.raise_for_status()
-            return [n for n in (m.get("name") for m in resp.json().get("models", [])) if n]
+            return [
+                m["name"] for m in resp.json().get("models", [])
+                if m.get("name") and not cloud_tag(m["name"])
+                and not m.get("remote_host") and not m.get("remote_model")
+            ]
         except Exception:
             return []
 
     def model_exists(self, name: str) -> bool:
-        return name in self.list_models()
+        models = self.list_models()
+        return name in models or (self.provider == "ollama" and f"{name}:latest" in models)
 
-    def _candidates(self) -> list[str]:
-        """Primary model first, then configured fallbacks (deduped)."""
-        seen: set[str] = set()
-        out = []
-        for m in [self.model, *Config.FALLBACK_MODELS]:
-            if m and m not in seen:
-                out.append(m)
-                seen.add(m)
-        return out
+    def _candidates(self, model: str | None = None) -> list[str]:
+        primary = model or self.model
+        if self.provider == "openai":
+            return [primary]  # explicit provider and model only
+        return list(dict.fromkeys(
+            m for m in [primary, *Config.FALLBACK_MODELS] if m and not cloud_tag(m)
+        ))
 
     def build_payload(
         self,
@@ -140,17 +185,14 @@ class OllamaEngine:
             "stream": stream,
             "messages": messages,
         }
-        if Config.DISABLE_THINKING and self._thinks_natively():
-            # These models ignore think=False and emit <think> blocks inline in
-            # content, which corrupts structured output (e.g. JSON sub-questions).
-            # They stream reasoning in a separate `thinking` field instead, which
-            # we already discard, so leave the parameter off entirely.
-            pass
-        else:
-            payload["think"] = False
+        payload["keep_alive"] = Config.KEEP_ALIVE
+        think = self.think_parameter(payload["model"])
+        if think is not None:
+            payload["think"] = think
         if tools is not None:
             payload["tools"] = tools
-        options: dict[str, Any] = {"temperature": temperature}
+        options = {"temperature": temperature, "num_ctx": Config.NUM_CTX,
+                   "num_thread": Config.NUM_THREAD}
         limit = max_tokens if max_tokens is not None else Config.MAX_TOKENS
         if limit:
             options["num_predict"] = limit
@@ -160,18 +202,26 @@ class OllamaEngine:
     # -- transport seams (monkeypatched in tests) --------------------------
 
     def _http_get(self, url: str, timeout: int) -> requests.Response:
-        return requests.get(url, timeout=timeout)
+        headers = self._openai_headers() if self.provider == "openai" else {}
+        return requests.get(url, timeout=timeout, headers=headers, allow_redirects=False)
 
-    def _http_post(self, url: str, json: dict, timeout: int) -> requests.Response:
-        return requests.post(url, json=json, timeout=timeout)
+    def _post(self, url, payload, timeout, **kwargs):
+        # Check the local inventory at the transport boundary for every Ollama
+        # operation, including renamed remote models, embeddings and retries.
+        if self.provider == "ollama" and not self.model_exists(payload["model"]):
+            raise OllamaResponseError(404, "Model unavailable in local inventory")
+        return requests.post(url, json=payload, timeout=timeout, allow_redirects=False, **kwargs)
 
-    def _http_post_stream(self, url: str, json: dict, timeout: int) -> requests.Response:
-        return requests.post(url, json=json, timeout=timeout, stream=True)
+    def _http_post(self, url: str, json: dict, timeout: int, **kwargs) -> requests.Response:
+        return self._post(url, json, timeout, **kwargs)
+
+    def _http_post_stream(self, url: str, json: dict, timeout: int, **kwargs) -> requests.Response:
+        return self._post(url, json, timeout, stream=True, **kwargs)
 
     # -- core calls --------------------------------------------------------
 
     def _request(self, messages: list[dict], temperature: float, tools=None,
-                 max_tokens: int | None = None, model: str | None = None) -> dict:
+                 max_tokens: int | None = None, model: str | None = None, schema=None) -> dict:
         """Non-streaming request with model fallback + retry. Returns normalized JSON.
 
         Tries the primary model first, then OMEGA_FALLBACK_MODELS on
@@ -179,18 +229,21 @@ class OllamaEngine:
         5xx = server overloaded). A request that reaches a working model
         without transport errors is final.
         """
-        candidates = [m for m in [model or self.model, *Config.FALLBACK_MODELS] if m]
-        candidates = list(dict.fromkeys(candidates))
+        self._last_done, self.last_stats = None, {}
+        candidates = self._candidates(model)
+        if not candidates:
+            raise OllamaError("No eligible local model")
         last_error: Exception | None = None
         retried: set[str] = set()
         i = 0
         while i < len(candidates):
             model = candidates[i]
             try:
-                return self._request_once(messages, temperature, tools, max_tokens, model)
+                with _inference_slots:
+                    return self._request_once(messages, temperature, tools, max_tokens, model, schema)
             except (OllamaConnectionError, OllamaResponseError, OllamaTimeoutError) as e:
                 last_error = e
-                # a cloud-model stall is transient: one retry before degrading
+                # a model stall can be transient: one retry before degrading
                 if isinstance(e, OllamaTimeoutError) and model not in retried:
                     retried.add(model)
                     self._log.warning("model %s timed out; retrying once before fallback", model)
@@ -203,7 +256,7 @@ class OllamaEngine:
         raise last_error  # pragma: no cover - unreachable
 
     def _request_once(self, messages: list[dict], temperature: float,
-                      tools, max_tokens: int | None, model: str) -> dict:
+                      tools, max_tokens: int | None, model: str, schema=None) -> dict:
         if self.provider == "openai":
             url = f"{self.openai_base}/chat/completions"
             payload = self._openai_payload(messages, temperature, tools, max_tokens, model)
@@ -214,6 +267,8 @@ class OllamaEngine:
             url = self.chat_url
             payload = self.build_payload(messages, temperature=temperature, tools=tools,
                                          max_tokens=max_tokens, model=model)
+            if schema:
+                payload["format"] = schema
             kwargs = {}
         started = time.perf_counter()
         attempt = 0
@@ -246,17 +301,12 @@ class OllamaEngine:
             except json.JSONDecodeError as e:
                 raise OllamaResponseError(resp.status_code, "invalid JSON in response") from e
             if resp.status_code != 200:
-                raise OllamaResponseError(resp.status_code, str(data)[:500])
+                raise OllamaResponseError(resp.status_code, "Provider request failed")
             if self.provider == "openai":
                 data = self._normalize_openai(data)
-            latency = int((time.perf_counter() - started) * 1000)
-            text = ""
-            if data.get("message", {}).get("content"):
-                text = data["message"]["content"]
-            self._last_done = data.get("done_reason") or ""
-            self._log.info("response model=%s latency_ms=%d est_tokens=%d",
-                           model, latency, _estimate_tokens(text))
-            return data
+            event = public_event(data, AnswerFilter())
+            self._record(event, payload, started)
+            return event
 
     # -- OpenAI-compatible provider ----------------------------------------
 
@@ -324,13 +374,16 @@ class OllamaEngine:
         tools: list[dict] | None = None,
         max_tokens: int | None = None,
         model: str | None = None,
+        *, schema: dict | None = None,
     ) -> str:
         """Non-streaming chat. Returns the assistant text (may be empty if a tool call was issued)."""
         temp = Config.TEMPERATURE if temperature is None else temperature
         messages = self._compose(system, message, history)
         self._log.debug("chat model=%s messages=%d temp=%s", model or self.model, len(messages), temp)
-        data = self._request(messages, temp, tools=tools, max_tokens=max_tokens, model=model)
-        return _strip_thinking((data.get("message", {}).get("content") or ""))
+        self._last_done = None
+        options = {"schema": schema} if schema else {}
+        data = self._request(messages, temp, tools=tools, max_tokens=max_tokens, model=model, **options)
+        return (data.get("message", {}).get("content") or "").strip()
 
     def chat_stream(
         self,
@@ -340,14 +393,31 @@ class OllamaEngine:
         temperature: float | None = None,
         max_tokens: int | None = None,
         model: str | None = None,
+        *,
+        tools: list[dict] | None = None,
+        json_mode: bool | dict = False,
+        on_event: Callable[[dict], None] | None = None,
     ) -> Iterator[str]:
-        """Streaming chat. Yields text deltas as they arrive."""
+        """Stream text, optionally observing Ollama events for diagnostics."""
+        with _inference_slots:
+            self._last_done, self.last_stats = None, {}
+            yield from self._stream(system, message, history, temperature, max_tokens, model,
+                                    tools, json_mode, on_event)
+
+    def _stream(self, system, message, history, temperature, max_tokens, model,
+                tools, json_mode, on_event):
         temp = Config.TEMPERATURE if temperature is None else temperature
         if self.provider == "openai":
             yield from self._chat_stream_openai(system, message, history, temp, max_tokens, model)
             return
         messages = self._compose(system, message, history)
-        payload = self.build_payload(messages, temp, stream=True, max_tokens=max_tokens, model=model)
+        if cloud_tag(model or self.model):
+            raise OllamaError("Cloud models are disabled for Ollama")
+        payload = self.build_payload(messages, temp, tools=tools, stream=True, max_tokens=max_tokens, model=model)
+        if json_mode:
+            payload["format"] = json_mode if isinstance(json_mode, dict) else "json"
+        started = time.perf_counter()
+        answers = AnswerFilter()
         try:
             resp = self._http_post_stream(self.chat_url, payload, self.timeout)
             resp.raise_for_status()
@@ -358,51 +428,27 @@ class OllamaEngine:
         except requests.exceptions.RequestException as e:
             raise OllamaResponseError(-1, str(e)) from e
         try:
-            in_thinking = False
-            pending: list[str] = []
             for line in resp.iter_lines(decode_unicode=True):
                 if not line:
                     continue
                 try:
                     chunk = json.loads(line)
                 except json.JSONDecodeError:
-                    continue
+                    raise OllamaResponseError(0, "Malformed stream event") from None
                 if chunk.get("error"):
-                    raise OllamaResponseError(0, str(chunk["error"]))
-                if chunk.get("done"):
-                    self._last_done = chunk.get("done_reason") or ""
-                    if in_thinking and pending:
-                        # Response was cut off inside the reasoning block. Surface
-                        # the tail rather than silently discarding the whole reply.
-                        tail = "".join(pending)[-Config.FINDING_MAX_CHARS:]
-                        yield tail
-                    pending.clear()
+                    raise OllamaResponseError(0, "Provider stream failed")
+                event = public_event(chunk, answers)
+                if event.get("done"):
+                    self._record(event, payload, started)
+                if on_event:
+                    on_event(event)
+                if event["message"]["content"]:
+                    yield event["message"]["content"]
+                if event.get("done"):
                     break
-                msg = chunk.get("message") or {}
-                delta = msg.get("content") or ""
-                if not delta:
-                    continue
-                if in_thinking:
-                    if "</think>" in delta:
-                        in_thinking = False
-                        delta = delta.split("</think>", 1)[-1]
-                    else:
-                        pending.append(delta)
-                        continue
-                while "<think>" in delta:
-                    before, rest = delta.split("<think>", 1)
-                    if "</think>" in rest:
-                        delta = before + rest.split("</think>", 1)[1]
-                    else:
-                        delta = before
-                        pending.append(rest)
-                        in_thinking = True
-                        break
-                if delta:
-                    yield delta
-        except KeyboardInterrupt:
-            resp.close()
-            return
+        finally:
+            if hasattr(resp, "close"):
+                resp.close()
 
     def _chat_stream_openai(self, system, message, history, temp, max_tokens, model=None) -> Iterator[str]:
         """SSE streaming for OpenAI-compatible providers."""
@@ -412,6 +458,8 @@ class OllamaEngine:
         kwargs: dict = {}
         if self.openai_key:
             kwargs["headers"] = {"Authorization": f"Bearer {self.openai_key}"}
+        started = time.perf_counter()
+        answers = AnswerFilter()
         try:
             resp = self._http_post_stream(f"{self.openai_base}/chat/completions", payload, self.timeout, **kwargs)
             resp.raise_for_status()
@@ -434,15 +482,23 @@ class OllamaEngine:
                 except json.JSONDecodeError:
                     continue
                 if chunk.get("error"):
-                    raise OllamaResponseError(0, str(chunk["error"]))
-                delta = ((chunk.get("choices") or [{}])[0].get("delta") or {}).get("content") or ""
-                if delta:
-                    yield delta
-        except KeyboardInterrupt:
-            resp.close()
-            return
+                    raise OllamaResponseError(0, "Provider stream failed")
+                choice = (chunk.get("choices") or [{}])[0]
+                event = public_event({"message": choice.get("delta"),
+                                      "done_reason": choice.get("finish_reason")}, answers)
+                if event.get("done_reason"):
+                    self._record(event, payload, started)
+                if event["message"]["content"]:
+                    yield event["message"]["content"]
+        finally:
+            if hasattr(resp, "close"):
+                resp.close()
 
     def embed(self, texts: list[str]) -> list[list[float]]:
+        with _inference_slots:
+            return self._embed(texts)
+
+    def _embed(self, texts):
         try:
             if self.provider == "openai":
                 kwargs: dict = {}
@@ -456,7 +512,10 @@ class OllamaEngine:
                 )
                 resp.raise_for_status()
                 return [d["embedding"] for d in resp.json()["data"]]
-            resp = self._http_post(self.embed_url, {"model": Config.EMBED_MODEL, "input": texts}, self.timeout)
+            resp = self._http_post(self.embed_url, {
+                "model": Config.EMBED_MODEL, "input": texts, "keep_alive": Config.KEEP_ALIVE,
+                "options": {"num_ctx": Config.NUM_CTX, "num_thread": Config.NUM_THREAD},
+            }, self.timeout)
             resp.raise_for_status()
             return resp.json()["embeddings"]
         except Exception as e:

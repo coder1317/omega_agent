@@ -35,9 +35,9 @@ class MemoryManager:
     ):
         self.messages: list[dict] = []
         self.max_history = max_history or Config.MAX_HISTORY
-        self.max_tokens = max_tokens or Config.MAX_TOKENS
+        self.max_tokens = max_tokens or Config.HISTORY_TOKENS
         self.engine = engine
-        self.data_path = Path(data_path or Config.history_path())
+        self.data_path = Path(data_path or Config.DATA_DIR / "history.json")
 
     # -- token accounting ------------------------------------------------
 
@@ -51,6 +51,13 @@ class MemoryManager:
 
     # -- mutation --------------------------------------------------------
 
+    def add_local_turn(self, task: str, summary: str) -> None:
+        """Keep the most recent bounded history without triggering inference."""
+        self.messages.extend([{"role": "user", "content": task},
+                              {"role": "assistant", "content": summary}])
+        self.messages = self.get_context()
+        self.persist()
+
     def add_user(self, content: str) -> None:
         self.messages.append({"role": "user", "content": content})
         self.trim()
@@ -60,7 +67,16 @@ class MemoryManager:
         self.trim()
 
     def get_context(self) -> list[dict]:
-        return list(self.messages)
+        # Bound the inference view even for a large pre-existing history file.
+        recent = []
+        remaining = self.max_tokens
+        for message in reversed(self.messages[-2 * self.max_history:]):
+            cost = self._tokens(message["content"])
+            if cost > remaining:
+                break
+            recent.append(message)
+            remaining -= cost
+        return list(reversed(recent))
 
     def clear(self) -> None:
         self.messages = []

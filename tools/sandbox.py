@@ -3,7 +3,7 @@ Sandboxed code execution — subprocess isolation only. NEVER eval/exec
 raw model output (spec S-1, S-2).
 
 Isolation level:
-  - temp working directory (write-only to that dir)
+  - temp working directory (no filesystem confinement)
   - hard wall-clock timeout
   - per-process memory + CPU limits via resource.setrlimit
   - network disabled via `unshare -rn` when the platform allows it;
@@ -17,6 +17,8 @@ import subprocess
 import tempfile
 import time
 from pathlib import Path
+
+from tools.result import run_captured
 
 
 def _can_unshare() -> bool:
@@ -56,19 +58,13 @@ def run_python(
         if _can_unshare():
             cmd = ["unshare", "-rn", *cmd]
 
-        proc = subprocess.run(
-            cmd,
-            cwd=workdir,
-            env=env,
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-            preexec_fn=_limits,
-        )
+        proc = run_captured("run_python", cmd, stdout_limit=8000, stderr_limit=8000,
+                            cwd=workdir, env=env, timeout=timeout, preexec_fn=_limits)
         return {
-            "stdout": proc.stdout[:8000],
-            "stderr": proc.stderr[:8000],
-            "returncode": proc.returncode,
+            "truncated": proc.truncated,
+            "stdout": proc.output,
+            "stderr": proc.error,
+            "returncode": proc.exit_code,
             "timed_out": False,
             "wall_ms": int((time.perf_counter() - started) * 1000),
             "workdir": workdir,
@@ -86,6 +82,7 @@ def run_python(
     except FileNotFoundError:
         return {
             "stdout": "",
+            "status": "unavailable",
             "stderr": "python3 not available / unshare unavailable in this environment.",
             "returncode": -1,
             "timed_out": False,
@@ -95,7 +92,8 @@ def run_python(
     except Exception as e:
         return {
             "stdout": "",
-            "stderr": f"Sandbox error: {e}",
+            "status": "failed",
+            "stderr": f"Sandbox error: {type(e).__name__}",
             "returncode": -2,
             "timed_out": False,
             "wall_ms": int((time.perf_counter() - started) * 1000),

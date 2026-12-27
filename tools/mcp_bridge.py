@@ -20,6 +20,7 @@ from typing import Any
 from config import Config
 from core.logger import get_logger
 from tools.registry import ToolRegistry
+from tools.result import ToolResult
 
 log = get_logger("mcp")
 
@@ -87,7 +88,7 @@ class MCPBridge:
         try:
             asyncio.run(self._run())
         except Exception as e:
-            log.warning("MCP server %r exited: %s", self.prefix, e)
+            log.warning("MCP server %r exited: %s", self.prefix, type(e).__name__)
             self._ready.set()
 
     async def _run(self) -> None:
@@ -109,7 +110,7 @@ class MCPBridge:
                     self._ready.set()
                     await self._keep_alive()
         except Exception as e:
-            log.warning("MCP %r failed to start: %s", self.prefix, e)
+            log.warning("MCP %r failed to start: %s", self.prefix, type(e).__name__)
             self._connected = False
             self._ready.set()
 
@@ -127,8 +128,8 @@ class MCPBridge:
         schema = _schema_from_input(raw)
         description = (getattr(tool, "description", "") or "")[:500]
 
-        def _call(_name: str = name, **kwargs) -> str:
-            return self.call(_name, kwargs)
+        def _call(**kwargs) -> ToolResult:
+            return self.call_result(name, kwargs)
 
         self.registry.register(name, description or f"MCP tool {tool.name}", schema, _call)
         self.registered.append(name)
@@ -136,8 +137,11 @@ class MCPBridge:
     # -- invocation --------------------------------------------------------
 
     def call(self, qualified_name: str, arguments: dict) -> str:
+        return self.call_result(qualified_name, arguments).render()
+
+    def call_result(self, qualified_name: str, arguments: dict) -> ToolResult:
         if self._loop is None or not self._connected:
-            return f"ERROR: MCP server '{self.prefix}' is not connected"
+            return ToolResult(qualified_name, "unavailable", error="ERROR: MCP server is not connected")
         local_name = qualified_name
         if local_name.startswith(self.prefix + "_"):
             local_name = local_name[len(self.prefix) + 1:]
@@ -148,8 +152,10 @@ class MCPBridge:
             result = fut.result(timeout=self.call_timeout)
         except Exception as e:
             fut.cancel()
-            return f"ERROR: MCP call '{qualified_name}' failed: {e}"
-        return _render_tool_result(result)
+            status = "timed_out" if isinstance(e, TimeoutError) else "failed"
+            return ToolResult(qualified_name, status, error=f"ERROR: MCP call {status}")
+        failed = getattr(result, "isError", False) or getattr(result, "is_error", False)
+        return ToolResult(qualified_name, "failed" if failed else "success", _render_tool_result(result))
 
     def disconnect(self) -> None:
         if not self._connected:
@@ -185,5 +191,5 @@ def connect_all(registry: ToolRegistry) -> list[MCPBridge]:
         if count:
             bridges.append(bridge)
         else:
-            log.warning("skipping MCP server %r (0 tools)", argv)
+            log.warning("skipping MCP server (0 tools)")
     return bridges

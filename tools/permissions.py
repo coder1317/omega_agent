@@ -1,23 +1,9 @@
-"""
-Permission tiers + audit logging — the JARVIS safety model.
-
-Two tiers per tool:
-  auto    safe, reversible actions run without asking
-  confirm the agent must get an explicit yes from the user
-
-Anything not explicitly marked auto lands in confirm — an unclassified tool
-never runs silently, and dangerous shell patterns are refused outright by
-tools/desktop.py before the gate is even consulted.
-
-Every execution (auto, confirmed, denied, failed) is appended to
-~/.omega/audit.jsonl so there is a record of what the agent did on the
-machine.
-"""
+"""Tool permission tiers and best-effort audit of decisions before execution."""
 
 import json
 import re
 from datetime import datetime, timezone
-from typing import Any, Callable
+from typing import Callable
 
 from config import Config
 from core.logger import get_logger
@@ -49,8 +35,6 @@ _DANGEROUS_COMMANDS: tuple[str, ...] = (
 
 _DANGEROUS_PATTERNS = tuple(re.compile(p) for p in _DANGEROUS_COMMANDS)
 
-_REDACT_KEYS = {"password", "token", "secret", "api_key", "apikey"}
-
 
 def classify(tool: str, auto: set[str] | None = None, confirm: set[str] | None = None) -> str:
     """
@@ -76,17 +60,9 @@ def command_is_dangerous(command: str) -> bool:
 
 
 def _redact(args: dict) -> dict:
-    clean = {}
-    for k, v in (args or {}).items():
-        if str(k).lower() in _REDACT_KEYS:
-            clean[k] = "***REDACTED***"
-        elif isinstance(v, dict):
-            clean[k] = _redact(v)
-        elif isinstance(v, str) and len(v) > 300:
-            clean[k] = v[:300] + "...[truncated]"
-        else:
-            clean[k] = v
-    return clean
+    # Values may contain command lines, nested credentials or whole documents.
+    return {key: (value if key == "command" and value in ("ls", "pwd") else "***REDACTED***")
+            for key, value in args.items()}
 
 
 def audit(tool: str, args: dict, decision: str, detail: str = "", source: str = "agent") -> None:
@@ -110,6 +86,10 @@ def audit(tool: str, args: dict, decision: str, detail: str = "", source: str = 
 
 def cli_confirm(tool: str, args: dict) -> bool:
     """Blocking y/N prompt used by the CLI (and tests can inject their own)."""
+    if tool == "save_text" and "diff" in args:
+        # Show the complete proposed diff locally. Escape terminal controls.
+        print("".join(c if c.isprintable() or c in "\n\t" else repr(c) for c in args["diff"]))
+        args = {k: args[k] for k in ("cwd", "path")}
     summary = ", ".join(f"{k}={v!r}" for k, v in list((args or {}).items())[:4])
     try:
         answer = input(f"\n⚠️  Permission required for '{tool}'({summary})\n   Allow? [y/N] ").strip().lower()

@@ -16,7 +16,10 @@ def _setup() -> None:
     handler.setFormatter(logging.Formatter(_FORMAT))
     root = logging.getLogger("omega")
     root.addHandler(handler)
-    root.setLevel(Config.LOG_LEVEL.upper())
+    level = logging.getLevelName(Config.LOG_LEVEL.upper())
+    if not isinstance(level, int):
+        level = logging.WARNING
+    root.setLevel(logging.DEBUG if Config.VERBOSITY == "debug" else max(logging.WARNING, level))
     root.propagate = False
 
 

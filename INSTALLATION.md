@@ -1,25 +1,39 @@
-# Installation
+# Low-resource installation
 
-## Requirements
-- Python 3.10+ (developed on 3.14)
-- One model provider (see CONFIGURATION.md):
-  - **Ollama** (default, local): `ollama serve && ollama pull qwen3.5:4b`
-  - or any OpenAI-compatible endpoint (vLLM, llama.cpp server, OpenAI, Groq, ...)
+Use a Python virtual environment on Linux. Phase 1 was tested on Ubuntu 26.04.1 with Python 3.14.4 and an existing Ollama 0.40.13 service. Python 3.10+ is intended. Other versions and a clean install remain unverified.
 
-## Setup
+For an existing checkout with a working .venv, go directly to diagnostics. For a new lightweight chat environment, install only the core packages.
+
 ```bash
 python3 -m venv .venv
-.venv/bin/pip install -r requirements.txt
-cp .env.example .env          # optional; defaults are fine
+.venv/bin/python -m pip install 'requests>=2.31' 'rich>=13' 'python-dotenv>=1'
+cp -n .env.example .env
 ```
 
-Optional extras:
+For search, retrieval, jokes and tests, install requirements.txt. The full suite also exercises a local MCP server and requires the optional SDK. The tested MCP version was 2.3.0.
+
 ```bash
-.venv/bin/pip install "mcp[cli]"     # MCP server bridge (/mcp)
+.venv/bin/python -m pip install -r requirements.txt "mcp[cli]==2.3.0"
 ```
 
-## Run
+## Check the existing installation
+
 ```bash
-.venv/bin/python main.py
+.venv/bin/python -B main.py --doctor
+ollama list
+ollama show hermes3:3b
 ```
-Pick a model at startup (persisted to `.env`). Type anything to chat; `/jarvis` for machine tasks; `/dev <task>` for the engineering loop; `/project scan` to profile a codebase. See README.md for the full command table.
+
+If Ollama is offline, diagnostics still report local system information. Start an existing Ollama service before interactive use. Select an already-installed local model. No model download is required by OMEGA itself.
+
+## Start a local chat session
+
+```bash
+OMEGA_MODE=normal OMEGA_SEARCH_BACKEND=none OMEGA_AUTO_EXECUTE=0 \
+OMEGA_MODEL=hermes3:3b OMEGA_MODEL_ROUTING='{}' OMEGA_FALLBACK_MODELS='' \
+.venv/bin/python -B main.py
+```
+
+Press Enter to accept the available configured model. Use /doctor to inspect the session and /exit to leave. Interactive chat persists history. For a disposable session set OMEGA_DATA_DIR to a temporary directory. Model selections are session-specific. See [configuration](CONFIGURATION.md) for local overrides.
+
+Start with 4096 context tokens, four threads and one request. If memory is tight, use OMEGA_NUM_CTX=2048 and OMEGA_KEEP_ALIVE=30s. Avoid concurrent model loads. See [configuration](CONFIGURATION.md), [benchmark instructions](TESTING.md) and [security limitations](SECURITY.md).

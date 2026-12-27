@@ -72,7 +72,7 @@ class WebSearch:
                         out.append({"title": title, "url": link, "snippet": body})
                 return out[: self.max_results]
             except Exception as e:
-                log.warning("%s search failed: %s", self.backend, e)
+                log.warning("%s search failed (%s)", self.backend, type(e).__name__)
                 return []
         log.warning("unknown search backend %r", self.backend)
         return []
@@ -87,7 +87,7 @@ class WebSearch:
             text = trafilatura.extract(str(resp.text))
             return (text or "").strip()
         except Exception as e:
-            log.debug("fetch failed for %s: %s", url, e)
+            log.debug("fetch failed (%s)", type(e).__name__)
             return ""
 
     def ground(self, query: str, depth: int = 3) -> tuple[str, list[str]]:

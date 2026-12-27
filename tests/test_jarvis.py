@@ -33,7 +33,7 @@ def test_classify_tiers():
 
 def test_dangerous_commands_detected():
     assert command_is_dangerous("sudo rm -rf /")
-    assert command_is_dangerous("rm -rf /home/hari")
+    assert command_is_dangerous("rm -rf /home/example")
     assert command_is_dangerous("mkfs.ext4 /dev/sda1")
     assert command_is_dangerous("dd if=/dev/zero of=/dev/sda")
     assert command_is_dangerous("shutdown now")
